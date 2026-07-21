@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Security Dashboard</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 0;
+      padding: 0;
+      background-color: #f4f4f9;
+    }
+    h1 {
+      text-align: center;
+      padding: 20px;
+      background-color: #333;
+      color: #fff;
+      margin: 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 20px auto;
+      background: #fff;
+    }
+    th, td {
+      padding: 10px;
+      text-align: left;
+      border: 1px solid #ddd;
+    }
+    th {
+      background-color: #333;
+      color: #fff;
+    }
+    button {
+      padding: 5px 10px;
+      margin: 2px;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .in-progress {
+      background-color: #f39c12;
+      color: #fff;
+    }
+    .resolved {
+      background-color: #27ae60;
+      color: #fff;
+    }
+  </style>
+</head>
+<body>
+  <h1>Security Dashboard</h1>
+  <div style="text-align:center; margin:12px 0; color:#555; font-size:0.95rem;">
+    Alert sound will play when the dashboard is hidden and stop automatically when you open it.
+  </div>
+  <audio id="alertSound" src="freesound_community-loud-emergency-alarm-54635.mp3" preload="auto"></audio>
+  <div id="soundNotice" style="text-align:center; margin:10px 0; color:#a33; font-size:0.92rem; display:none;">
+    Alert sound blocked by browser. Click anywhere to enable audio alerts.
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Phone</th>
+        <th>Category</th>
+        <th>Details</th>
+        <th>Location</th>
+        <th>Status</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody id="alertsTable">
+      <!-- Alerts will be dynamically added here -->
+    </tbody>
+  </table>
+
+
+  
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getFirestore, collection, onSnapshot, updateDoc, doc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    // Firebase configuration
+    const firebaseConfig = {
+      apiKey: "AIzaSyD3OhxnCfGWFDi2EA_eJazBiUU",
+      authDomain: "dtcesos.firebaseapp.com",
+      projectId: "dtcesos",
+      storageBucket: "dtcesos.firebasestorage.app",
+      messagingSenderId: "1088014206110",
+      appId: "1:1088014206110:web:a8ffc78a375ab59096a78f"
+    };
+
+    // Initialize Firebase
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+
+    const alertsTable = document.getElementById('alertsTable');
+    const alertSound = document.getElementById('alertSound'); // Reference to the audio element
+
+    function stopAlertSound() {
+      if (!alertSound) return;
+      alertSound.pause();
+      alertSound.currentTime = 0;
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        stopAlertSound();
+      }
+    });
+
+    window.addEventListener('focus', () => {
+      if (document.visibilityState === 'visible') {
+        stopAlertSound();
+      }
+    });
+
+    document.addEventListener('click', async () => {
+      if (!alertSound) return;
+      try {
+        await alertSound.play();
+        alertSound.pause();
+        alertSound.currentTime = 0;
+        document.getElementById('soundNotice').style.display = 'none';
+      } catch (err) {
+        document.getElementById('soundNotice').style.display = 'block';
+      }
+    }, { once: true });
+
+    // Fetch alerts in real-time
+    onSnapshot(collection(db, "alerts"), (snapshot) => {
+      alertsTable.innerHTML = ""; // Clear the table
+      snapshot.docChanges().forEach((change) => {
+        const alert = change.doc.data();
+
+        // Play sound only for new alerts when dashboard is hidden
+        if (change.type === "added" && document.visibilityState !== 'visible') {
+          if (alertSound) {
+            alertSound.loop = true;
+            alertSound.play().catch(err => {
+              console.log("Dashboard alert sound blocked or failed:", err);
+              document.getElementById('soundNotice').style.display = 'block';
+            });
+          }
+        }
+
+        // Add the alert to the table
+        const row = document.createElement('tr');
+        row.innerHTML = `
+          <td>${alert.name || "Anonymous"}</td>
+          <td>${alert.phone || "N/A"}</td>
+          <td>${alert.category}</td>
+          <td>${alert.details || "N/A"}</td>
+          <td>${alert.locationText || "N/A"}</td>
+          <td>${alert.status}</td>
+          <td></td>
+        `;
+
+        const actionCell = row.querySelector('td:last-child');
+        const inProgressBtn = document.createElement('button');
+        inProgressBtn.className = 'in-progress';
+        inProgressBtn.textContent = 'In Progress';
+        inProgressBtn.addEventListener('click', () => updateStatus(change.doc.id, 'In Progress'));
+
+        const resolvedBtn = document.createElement('button');
+        resolvedBtn.className = 'resolved';
+        resolvedBtn.textContent = 'Resolved';
+        resolvedBtn.addEventListener('click', () => updateStatus(change.doc.id, 'Resolved'));
+
+        actionCell.appendChild(inProgressBtn);
+        actionCell.appendChild(resolvedBtn);
+        alertsTable.appendChild(row);
+      });
+    });
+
+    // Update alert status
+    async function updateStatus(alertId, status) {
+      const alertRef = doc(db, "alerts", alertId);
+      await updateDoc(alertRef, { status });
+      alert(`Alert ${alertId} updated to ${status}`);
+    }
+
+    // Expose for inline buttons inside module script
+    window.updateStatus = updateStatus;
+  </script>
+</body>
+</html>
