@@ -61,6 +61,24 @@
     }
     #stopSoundBtn { background-color: #c0392b; }
     #clearDashboardBtn { background-color: #555; }
+    #historyToggleBtn {
+      display: block;
+      margin: 28px 16px 8px;
+      padding: 10px 14px;
+      color: #fff;
+      background-color: #333;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+    #historySection {
+      display: none;
+    }
+    .empty-history {
+      padding: 18px;
+      color: #666;
+      text-align: center;
+      background: #fff;
+    }
     .in-progress {
       background-color: #f39c12;
       color: #fff;
@@ -126,6 +144,30 @@
     </table>
   </div>
 
+  <button id="historyToggleBtn" type="button" aria-expanded="false" aria-controls="historySection">
+    View handled history
+  </button>
+  <div id="historySection">
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Phone</th>
+          <th>Category</th>
+          <th>Details</th>
+          <th>Location</th>
+          <th>Status</th>
+          <th>Handled</th>
+        </tr>
+      </thead>
+      <tbody id="historyTable">
+        <tr><td class="empty-history" colspan="7">No handled cases yet.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+
 
   
 
@@ -148,7 +190,10 @@
     const db = getFirestore(app);
 
     const alertsTable = document.getElementById('alertsTable');
+    const historyTable = document.getElementById('historyTable');
     const alertSound = document.getElementById('alertSound'); // Reference to the audio element
+    const handledStorageKey = 'dtceHandledAlerts';
+    const handledAlerts = new Map(JSON.parse(localStorage.getItem(handledStorageKey) || '[]'));
     let alertsLoaded = false;
 
     function stopAlertSound() {
@@ -157,10 +202,56 @@
       alertSound.currentTime = 0;
     }
 
+    function saveHandledAlerts() {
+      localStorage.setItem(handledStorageKey, JSON.stringify([...handledAlerts]));
+    }
+
+    function renderHistory() {
+      historyTable.innerHTML = '';
+      if (!handledAlerts.size) {
+        historyTable.innerHTML = '<tr><td class="empty-history" colspan="7">No handled cases yet.</td></tr>';
+        return;
+      }
+
+      handledAlerts.forEach(({ alert, handledAt }) => {
+        const row = document.createElement('tr');
+        row.innerHTML = `
+          <td>${alert.name || "Anonymous"}</td>
+          <td>${alert.phone || "N/A"}</td>
+          <td>${alert.category || "N/A"}</td>
+          <td>${alert.details || "N/A"}</td>
+          <td>${alert.locationText || "N/A"}</td>
+          <td>${alert.status || "Handled"}</td>
+          <td>${handledAt}</td>
+        `;
+        historyTable.appendChild(row);
+      });
+    }
+
     document.getElementById('stopSoundBtn').addEventListener('click', stopAlertSound);
+    document.getElementById('historyToggleBtn').addEventListener('click', event => {
+      const historySection = document.getElementById('historySection');
+      const isExpanded = event.currentTarget.getAttribute('aria-expanded') === 'true';
+      event.currentTarget.setAttribute('aria-expanded', String(!isExpanded));
+      event.currentTarget.textContent = isExpanded ? 'View handled history' : 'Hide handled history';
+      historySection.style.display = isExpanded ? 'none' : 'block';
+    });
     document.getElementById('clearDashboardBtn').addEventListener('click', () => {
       stopAlertSound();
+      document.querySelectorAll('#alertsTable tr').forEach(row => {
+        const alertId = row.dataset.alertId;
+        const alert = activeAlerts.get(alertId);
+        if (alert) {
+          handledAlerts.set(alertId, {
+            alert,
+            handledAt: new Date().toLocaleString()
+          });
+        }
+      });
+      saveHandledAlerts();
       alertsTable.innerHTML = '';
+      activeAlerts.clear();
+      renderHistory();
     });
 
     document.addEventListener('visibilitychange', () => {
@@ -187,14 +278,22 @@
       }
     }, { once: true });
 
+    const activeAlerts = new Map();
+
     // Fetch alerts in real-time
     onSnapshot(collection(db, "alerts"), (snapshot) => {
-      alertsTable.innerHTML = ""; // Clear the table
-      snapshot.docChanges().forEach((change) => {
-        const alert = change.doc.data();
+      const addedAfterLoad = snapshot.docChanges().some(change => change.type === 'added');
+      activeAlerts.clear();
+      snapshot.forEach(alertDoc => {
+        if (handledAlerts.has(alertDoc.id)) return;
+        activeAlerts.set(alertDoc.id, alertDoc.data());
+      });
+
+      alertsTable.innerHTML = "";
+      activeAlerts.forEach((alert, alertId) => {
 
         // Play only for alerts received after the initial dashboard load.
-        if (change.type === "added" && alertsLoaded) {
+        if (addedAfterLoad && alertsLoaded) {
           if (alertSound) {
             alertSound.loop = true;
             alertSound.play().catch(err => {
@@ -206,10 +305,11 @@
 
         // Add the alert to the table
         const row = document.createElement('tr');
+        row.dataset.alertId = alertId;
         row.innerHTML = `
           <td>${alert.name || "Anonymous"}</td>
           <td>${alert.phone || "N/A"}</td>
-          <td>${alert.category}</td>
+          <td>${alert.category || "N/A"}</td>
           <td>${alert.details || "N/A"}</td>
           <td>${alert.locationText || "N/A"}</td>
           <td>${alert.status}</td>
@@ -220,12 +320,12 @@
         const inProgressBtn = document.createElement('button');
         inProgressBtn.className = 'in-progress';
         inProgressBtn.textContent = 'In Progress';
-        inProgressBtn.addEventListener('click', () => updateStatus(change.doc.id, 'In Progress'));
+        inProgressBtn.addEventListener('click', () => updateStatus(alertId, 'In Progress'));
 
         const resolvedBtn = document.createElement('button');
         resolvedBtn.className = 'resolved';
         resolvedBtn.textContent = 'Resolved';
-        resolvedBtn.addEventListener('click', () => updateStatus(change.doc.id, 'Resolved'));
+        resolvedBtn.addEventListener('click', () => updateStatus(alertId, 'Resolved'));
 
         actionCell.appendChild(inProgressBtn);
         actionCell.appendChild(resolvedBtn);
@@ -233,6 +333,8 @@
       });
       alertsLoaded = true;
     });
+
+    renderHistory();
 
     // Update alert status
     async function updateStatus(alertId, status) {
