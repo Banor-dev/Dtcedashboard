@@ -10,24 +10,33 @@
       margin: 0;
       padding: 0;
       background-color: #f4f4f9;
+      overflow-x: hidden;
     }
     h1 {
       text-align: center;
-      padding: 20px;
+      padding: 20px 16px;
       background-color: #333;
       color: #fff;
       margin: 0;
+      font-size: clamp(1.5rem, 5vw, 2rem);
+    }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      margin: 20px 0;
     }
     table {
       width: 100%;
+      min-width: 760px;
       border-collapse: collapse;
-      margin: 20px auto;
       background: #fff;
     }
     th, td {
       padding: 10px;
       text-align: left;
       border: 1px solid #ddd;
+      vertical-align: top;
     }
     th {
       background-color: #333;
@@ -40,6 +49,18 @@
       border-radius: 4px;
       cursor: pointer;
     }
+    .dashboard-controls {
+      display: flex;
+      justify-content: center;
+      gap: 8px;
+      margin: 14px 0;
+    }
+    .dashboard-controls button {
+      padding: 9px 14px;
+      color: #fff;
+    }
+    #stopSoundBtn { background-color: #c0392b; }
+    #clearDashboardBtn { background-color: #555; }
     .in-progress {
       background-color: #f39c12;
       color: #fff;
@@ -48,33 +69,62 @@
       background-color: #27ae60;
       color: #fff;
     }
+    @media (max-width: 600px) {
+      .dashboard-controls {
+        flex-wrap: wrap;
+        padding: 0 12px;
+      }
+      .dashboard-controls button {
+        flex: 1 1 150px;
+        min-height: 42px;
+      }
+      .table-wrap {
+        margin-top: 16px;
+      }
+      th, td {
+        padding: 8px;
+        font-size: 0.9rem;
+      }
+      td button {
+        display: block;
+        width: 100%;
+        min-height: 38px;
+        margin: 4px 0;
+      }
+    }
   </style>
 </head>
 <body>
   <h1>Security Dashboard</h1>
   <div style="text-align:center; margin:12px 0; color:#555; font-size:0.95rem;">
-    Alert sound will play when the dashboard is hidden and stop automatically when you open it.
+    Alert sound will play when a new SOS is received and stop automatically when you open the dashboard.
+  </div>
+  <div class="dashboard-controls">
+    <button id="stopSoundBtn" type="button">Stop sound</button>
+    <button id="clearDashboardBtn" type="button">Clear dashboard</button>
   </div>
   <audio id="alertSound" src="freesound_community-loud-emergency-alarm-54635.mp3" preload="auto"></audio>
   <div id="soundNotice" style="text-align:center; margin:10px 0; color:#a33; font-size:0.92rem; display:none;">
     Alert sound blocked by browser. Click anywhere to enable audio alerts.
   </div>
-  <table>
-    <thead>
-      <tr>
-        <th>Name</th>
-        <th>Phone</th>
-        <th>Category</th>
-        <th>Details</th>
-        <th>Location</th>
-        <th>Status</th>
-        <th>Actions</th>
-      </tr>
-    </thead>
-    <tbody id="alertsTable">
-      <!-- Alerts will be dynamically added here -->
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Phone</th>
+          <th>Category</th>
+          <th>Details</th>
+          <th>Location</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="alertsTable">
+        <!-- Alerts will be dynamically added here -->
+      </tbody>
+    </table>
+  </div>
 
 
   
@@ -99,12 +149,19 @@
 
     const alertsTable = document.getElementById('alertsTable');
     const alertSound = document.getElementById('alertSound'); // Reference to the audio element
+    let alertsLoaded = false;
 
     function stopAlertSound() {
       if (!alertSound) return;
       alertSound.pause();
       alertSound.currentTime = 0;
     }
+
+    document.getElementById('stopSoundBtn').addEventListener('click', stopAlertSound);
+    document.getElementById('clearDashboardBtn').addEventListener('click', () => {
+      stopAlertSound();
+      alertsTable.innerHTML = '';
+    });
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
@@ -136,8 +193,8 @@
       snapshot.docChanges().forEach((change) => {
         const alert = change.doc.data();
 
-        // Play sound only for new alerts when dashboard is hidden
-        if (change.type === "added" && document.visibilityState !== 'visible') {
+        // Play only for alerts received after the initial dashboard load.
+        if (change.type === "added" && alertsLoaded) {
           if (alertSound) {
             alertSound.loop = true;
             alertSound.play().catch(err => {
@@ -174,6 +231,7 @@
         actionCell.appendChild(resolvedBtn);
         alertsTable.appendChild(row);
       });
+      alertsLoaded = true;
     });
 
     // Update alert status
