@@ -38,6 +38,7 @@
       border: 1px solid #ddd;
       vertical-align: top;
     }
+
     th {
       background-color: #333;
       color: #fff;
@@ -120,8 +121,15 @@
   <div class="dashboard-controls">
     <button id="stopSoundBtn" type="button">Stop sound</button>
     <button id="clearDashboardBtn" type="button">Clear dashboard</button>
+    <button id="enableNotificationsBtn" type="button" style="background-color:#2d89ef; display:none;">Enable notifications</button>
   </div>
   <audio id="alertSound" src="freesound_community-loud-emergency-alarm-54635.mp3" preload="auto"></audio>
+  <div id="notificationNotice" style="text-align:center; margin:10px 0; color:#2a6; font-size:0.92rem; display:none;">
+    Browser notifications enabled.
+  </div>
+  <div id="notificationDeniedBanner" style="display:none; margin:10px auto; max-width:760px; padding:12px 14px; background:#fee9e6; color:#a33; border:1px solid #e0b4b1; border-radius:6px; text-align:center; font-size:0.94rem;">
+    Notifications are blocked in browser settings. Open your browser settings and allow notifications for this site to receive SOS alerts.
+  </div>
   <div id="soundNotice" style="text-align:center; margin:10px 0; color:#a33; font-size:0.92rem; display:none;">
     Alert sound blocked by browser. Click anywhere to enable audio alerts.
   </div>
@@ -134,6 +142,7 @@
           <th>Category</th>
           <th>Details</th>
           <th>Location</th>
+          <th>Time</th>
           <th>Status</th>
           <th>Actions</th>
         </tr>
@@ -157,12 +166,13 @@
           <th>Category</th>
           <th>Details</th>
           <th>Location</th>
+          <th>Time</th>
           <th>Status</th>
           <th>Handled</th>
         </tr>
       </thead>
       <tbody id="historyTable">
-        <tr><td class="empty-history" colspan="7">No handled cases yet.</td></tr>
+        <tr><td class="empty-history" colspan="8">No handled cases yet.</td></tr>
       </tbody>
     </table>
     </div>
@@ -192,6 +202,8 @@
     const alertsTable = document.getElementById('alertsTable');
     const historyTable = document.getElementById('historyTable');
     const alertSound = document.getElementById('alertSound'); // Reference to the audio element
+    const enableNotificationsBtn = document.getElementById('enableNotificationsBtn');
+    const notificationNotice = document.getElementById('notificationNotice');
     const handledStorageKey = 'dtceHandledAlerts';
     const handledAlerts = new Map(JSON.parse(localStorage.getItem(handledStorageKey) || '[]'));
     let alertsLoaded = false;
@@ -201,6 +213,71 @@
       alertSound.pause();
       alertSound.currentTime = 0;
     }
+
+    function formatAlertTime(createdAt) {
+      if (!createdAt) return 'Unknown';
+      const date = createdAt.toDate ? createdAt.toDate() : new Date(createdAt);
+      return date.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+
+    function updateNotificationUI() {
+      if (!('Notification' in window)) {
+        enableNotificationsBtn.style.display = 'none';
+        notificationNotice.style.display = 'block';
+        notificationNotice.textContent = 'Browser notifications are not supported in this browser.';
+        return;
+      }
+
+      const deniedBanner = document.getElementById('notificationDeniedBanner');
+    if (Notification.permission === 'granted') {
+        enableNotificationsBtn.style.display = 'none';
+        notificationNotice.style.display = 'block';
+        notificationNotice.textContent = 'Browser notifications enabled for this dashboard.';
+        deniedBanner.style.display = 'none';
+      } else if (Notification.permission === 'denied') {
+        enableNotificationsBtn.style.display = 'none';
+        notificationNotice.style.display = 'block';
+        notificationNotice.textContent = 'Notifications are blocked in browser settings.';
+        deniedBanner.style.display = 'block';
+      } else {
+        enableNotificationsBtn.style.display = 'inline-block';
+        notificationNotice.style.display = 'block';
+        notificationNotice.textContent = 'Enable browser notifications to receive alerts when new SOS messages arrive.';
+        deniedBanner.style.display = 'none';
+      }
+    }
+
+    async function requestBrowserNotificationPermission() {
+      if (!('Notification' in window)) return;
+      try {
+        const permission = await Notification.requestPermission();
+        updateNotificationUI();
+        if (permission === 'granted') {
+          showBrowserNotification('Notifications enabled', 'You will receive browser alerts for new SOS alerts.');
+        }
+      } catch (error) {
+        console.error('Notification permission request failed:', error);
+        updateNotificationUI();
+      }
+    }
+
+    function showBrowserNotification(title, body) {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      try {
+        new Notification(title, {
+          body,
+          tag: 'dtce-sos-dashboard',
+          renotify: true
+        });
+      } catch (err) {
+        console.error('Browser notification failed:', err);
+      }
+    }
+
+    enableNotificationsBtn.addEventListener('click', requestBrowserNotificationPermission);
+
+    document.addEventListener('DOMContentLoaded', updateNotificationUI);
+    window.addEventListener('load', requestBrowserNotificationPermission);
 
     function saveHandledAlerts() {
       localStorage.setItem(handledStorageKey, JSON.stringify([...handledAlerts]));
@@ -301,6 +378,7 @@
               document.getElementById('soundNotice').style.display = 'block';
             });
           }
+          showBrowserNotification('New SOS alert', `New alert from ${alert.name || 'Anonymous'} (${alert.category || 'Unknown'})`);
         }
 
         // Add the alert to the table
@@ -312,6 +390,7 @@
           <td>${alert.category || "N/A"}</td>
           <td>${alert.details || "N/A"}</td>
           <td>${alert.locationText || "N/A"}</td>
+          <td>${formatAlertTime(alert.createdAt)}</td>
           <td>${alert.status}</td>
           <td></td>
         `;
