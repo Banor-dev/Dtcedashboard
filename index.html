@@ -88,6 +88,14 @@
       background-color: #27ae60;
       color: #fff;
     }
+    .history {
+      background-color: #6c757d;
+      color: #fff;
+    }
+    .delete {
+      background-color: #d9534f;
+      color: #fff;
+    }
     @media (max-width: 600px) {
       .dashboard-controls {
         flex-wrap: wrap;
@@ -116,11 +124,12 @@
 <body>
   <h1>Security Dashboard</h1>
   <div style="text-align:center; margin:12px 0; color:#555; font-size:0.95rem;">
-    Alert sound will play when a new SOS is received and stop automatically when you open the dashboard.
+    Alert sound will play for new SOS alerts once each device has enabled audio. The browser may block the first sound until you tap Enable alerts.
   </div>
   <div class="dashboard-controls">
     <button id="stopSoundBtn" type="button">Stop sound</button>
     <button id="clearDashboardBtn" type="button">Clear dashboard</button>
+    <button id="enableAudioBtn" type="button" style="background-color:#2d89ef;">Enable alerts</button>
     <button id="enableNotificationsBtn" type="button" style="background-color:#2d89ef; display:none;">Enable notifications</button>
   </div>
   <audio id="alertSound" src="freesound_community-loud-emergency-alarm-54635.mp3" preload="auto"></audio>
@@ -131,7 +140,7 @@
     Notifications are blocked in browser settings. Open your browser settings and allow notifications for this site to receive SOS alerts.
   </div>
   <div id="soundNotice" style="text-align:center; margin:10px 0; color:#a33; font-size:0.92rem; display:none;">
-    Alert sound blocked by browser. Click anywhere to enable audio alerts.
+    Alert sound is blocked by this browser. Use the Enable alerts button or click anywhere on the page to unlock audio alerts.
   </div>
   <div class="table-wrap">
     <table>
@@ -185,6 +194,12 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
     import { getFirestore, collection, onSnapshot, updateDoc, doc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(err => console.warn('Service worker registration failed:', err));
+      });
+    }
+
     // Firebase configuration
     const firebaseConfig = {
       apiKey: "AIzaSyD3OhxnCfGWFDi2EA_eJazBiUU",
@@ -202,16 +217,54 @@
     const alertsTable = document.getElementById('alertsTable');
     const historyTable = document.getElementById('historyTable');
     const alertSound = document.getElementById('alertSound'); // Reference to the audio element
+    const offlineStorageKey = 'dtceOfflineDashboardAlerts';
+    const enableAudioBtn = document.getElementById('enableAudioBtn');
     const enableNotificationsBtn = document.getElementById('enableNotificationsBtn');
     const notificationNotice = document.getElementById('notificationNotice');
+    const soundNotice = document.getElementById('soundNotice');
     const handledStorageKey = 'dtceHandledAlerts';
     const handledAlerts = new Map(JSON.parse(localStorage.getItem(handledStorageKey) || '[]'));
+    const audioUnlockStorageKey = 'dtceDashboardAudioUnlocked';
+    const audioUnlockChannelName = 'dtce-dashboard-audio';
     let alertsLoaded = false;
+    let soundUnlocked = localStorage.getItem(audioUnlockStorageKey) === '1';
+    let audioContext = null;
+    const toneNodes = [];
+    const broadcastChannel = ('BroadcastChannel' in window) ? new BroadcastChannel(audioUnlockChannelName) : null;
+
+    function updateAudioButtonState() {
+      if (!enableAudioBtn) return;
+      enableAudioBtn.textContent = soundUnlocked ? 'Alerts enabled' : 'Enable alerts';
+      enableAudioBtn.disabled = soundUnlocked;
+    }
+
+    let soundPlaying = false;
+    let soundTimer = null;
 
     function stopAlertSound() {
-      if (!alertSound) return;
-      alertSound.pause();
-      alertSound.currentTime = 0;
+      soundPlaying = false;
+      if (soundTimer) {
+        clearInterval(soundTimer);
+        soundTimer = null;
+      }
+
+      if (alertSound) {
+        try {
+          alertSound.pause();
+          alertSound.currentTime = 0;
+        } catch (err) {
+          console.warn('Could not stop alert audio element:', err);
+        }
+      }
+
+      while (toneNodes.length) {
+        const node = toneNodes.pop();
+        try {
+          node.stop();
+        } catch (err) {
+          // Ignore already-stopped nodes
+        }
+      }
     }
 
     function formatAlertTime(createdAt) {
@@ -283,6 +336,20 @@
       localStorage.setItem(handledStorageKey, JSON.stringify([...handledAlerts]));
     }
 
+    function loadOfflineAlerts() {
+      const cached = JSON.parse(localStorage.getItem(offlineStorageKey) || '[]');
+      cached.forEach(alert => {
+        if (!activeAlerts.has(alert.id)) {
+          activeAlerts.set(alert.id, alert);
+        }
+      });
+      return cached;
+    }
+
+    function saveOfflineAlerts() {
+      localStorage.setItem(offlineStorageKey, JSON.stringify([...activeAlerts.entries()].map(([id, alert]) => ({ id, ...alert }))));
+    }
+
     function renderHistory() {
       historyTable.innerHTML = '';
       if (!handledAlerts.size) {
@@ -328,6 +395,7 @@
       saveHandledAlerts();
       alertsTable.innerHTML = '';
       activeAlerts.clear();
+      saveOfflineAlerts();
       renderHistory();
     });
 
@@ -343,19 +411,153 @@
       }
     });
 
-    document.addEventListener('click', async () => {
-      if (!alertSound) return;
+    function getAudioContext() {
+      if (!audioContext) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) {
+          throw new Error('Web Audio API not supported');
+        }
+        audioContext = new AudioContextClass();
+      }
+      return audioContext;
+    }
+
+    async function unlockAudioAndTest() {
+      if (soundUnlocked) {
+        if (enableAudioBtn) {
+          enableAudioBtn.disabled = true;
+          enableAudioBtn.textContent = 'Alerts enabled';
+        }
+        if (soundNotice) {
+          soundNotice.style.display = 'none';
+        }
+        return true;
+      }
+
       try {
-        await alertSound.play();
-        alertSound.pause();
-        alertSound.currentTime = 0;
-        document.getElementById('soundNotice').style.display = 'none';
+        const ctx = getAudioContext();
+        if (ctx.state === 'suspended') {
+          await ctx.resume();
+        }
+
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(880, now);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.2);
+        toneNodes.push(osc);
+
+        soundUnlocked = true;
+        localStorage.setItem(audioUnlockStorageKey, '1');
+        if (broadcastChannel) {
+          broadcastChannel.postMessage({ type: 'audio-unlock', unlocked: true });
+        }
+        updateAudioButtonState();
+        if (soundNotice) {
+          soundNotice.style.display = 'none';
+        }
+        return true;
       } catch (err) {
-        document.getElementById('soundNotice').style.display = 'block';
+        console.warn('Audio unlock failed:', err);
+        return false;
+      }
+    }
+
+    async function playAlertSound() {
+      if (!soundUnlocked) {
+        if (soundNotice) {
+          soundNotice.style.display = 'block';
+          soundNotice.textContent = 'Audio alerts are blocked by this browser. Use the Enable alerts button or click anywhere on the page to unlock them.';
+        }
+        return;
+      }
+
+      if (soundPlaying) {
+        return;
+      }
+
+      soundPlaying = true;
+      stopAlertSound();
+
+      try {
+        if (alertSound) {
+          alertSound.currentTime = 0;
+          alertSound.loop = true;
+          alertSound.volume = 1;
+          await alertSound.play();
+          return;
+        }
+      } catch (err) {
+        console.warn('Alert sound playback failed, using fallback tone:', err);
+      }
+
+      try {
+        const ctx = getAudioContext();
+        if (ctx.state === 'suspended') {
+          await ctx.resume();
+        }
+
+        const playTone = () => {
+          const pattern = [880, 650, 1040];
+          pattern.forEach((freq, index) => {
+            const now = ctx.currentTime + index * 0.18;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(freq, now);
+            gain.gain.setValueAtTime(0.0001, now);
+            gain.gain.exponentialRampToValueAtTime(0.13, now + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.16);
+            toneNodes.push(osc);
+          });
+        };
+
+        playTone();
+        soundTimer = setInterval(playTone, 700);
+      } catch (err) {
+        console.warn('Fallback alert tone failed:', err);
+      }
+    }
+
+    if (enableAudioBtn) {
+      enableAudioBtn.addEventListener('click', async () => {
+        await unlockAudioAndTest();
+      });
+    }
+
+    if (broadcastChannel) {
+      broadcastChannel.addEventListener('message', event => {
+        if (event.data?.type === 'audio-unlock' && event.data.unlocked) {
+          soundUnlocked = true;
+          updateAudioButtonState();
+          if (soundNotice) {
+            soundNotice.style.display = 'none';
+          }
+        }
+      });
+    }
+
+    document.addEventListener('pointerdown', () => {
+      if (!soundUnlocked) {
+        unlockAudioAndTest().catch(() => {});
       }
     }, { once: true });
 
+    updateAudioButtonState();
+
     const activeAlerts = new Map();
+    loadOfflineAlerts();
 
     // Fetch alerts in real-time
     onSnapshot(collection(db, "alerts"), (snapshot) => {
@@ -367,17 +569,12 @@
       });
 
       alertsTable.innerHTML = "";
+      saveOfflineAlerts();
       activeAlerts.forEach((alert, alertId) => {
 
         // Play only for alerts received after the initial dashboard load.
         if (addedAfterLoad && alertsLoaded) {
-          if (alertSound) {
-            alertSound.loop = true;
-            alertSound.play().catch(err => {
-              console.log("Dashboard alert sound blocked or failed:", err);
-              document.getElementById('soundNotice').style.display = 'block';
-            });
-          }
+          playAlertSound().catch(() => {});
           showBrowserNotification('New SOS alert', `New alert from ${alert.name || 'Anonymous'} (${alert.category || 'Unknown'})`);
         }
 
@@ -406,14 +603,84 @@
         resolvedBtn.textContent = 'Resolved';
         resolvedBtn.addEventListener('click', () => updateStatus(alertId, 'Resolved'));
 
+        const historyBtn = document.createElement('button');
+        historyBtn.className = 'history';
+        historyBtn.textContent = 'To History';
+        historyBtn.addEventListener('click', () => moveAlertToHistory(alertId));
+
         actionCell.appendChild(inProgressBtn);
         actionCell.appendChild(resolvedBtn);
+        actionCell.appendChild(historyBtn);
         alertsTable.appendChild(row);
       });
       alertsLoaded = true;
     });
 
     renderHistory();
+
+    function moveAlertToHistory(alertId) {
+      const alert = activeAlerts.get(alertId);
+      if (!alert) return;
+
+      handledAlerts.set(alertId, {
+        alert,
+        handledAt: new Date().toLocaleString()
+      });
+      activeAlerts.delete(alertId);
+      saveHandledAlerts();
+      saveOfflineAlerts();
+      renderAlerts();
+      renderHistory();
+    }
+
+    function deleteAlert(alertId) {
+      if (!confirm('Delete this alert permanently?')) return;
+      activeAlerts.delete(alertId);
+      handledAlerts.delete(alertId);
+      saveHandledAlerts();
+      saveOfflineAlerts();
+      renderAlerts();
+      renderHistory();
+    }
+
+    function renderAlerts() {
+      alertsTable.innerHTML = '';
+      activeAlerts.forEach((alert, alertId) => {
+        const row = document.createElement('tr');
+        row.dataset.alertId = alertId;
+        row.innerHTML = `
+          <td>${alert.name || "Anonymous"}</td>
+          <td>${alert.phone || "N/A"}</td>
+          <td>${alert.category || "N/A"}</td>
+          <td>${alert.details || "N/A"}</td>
+          <td>${alert.locationText || "N/A"}</td>
+          <td>${formatAlertTime(alert.createdAt)}</td>
+          <td>${alert.status}</td>
+          <td></td>
+        `;
+
+        const actionCell = row.querySelector('td:last-child');
+        const inProgressBtn = document.createElement('button');
+        inProgressBtn.className = 'in-progress';
+        inProgressBtn.textContent = 'In Progress';
+        inProgressBtn.addEventListener('click', () => updateStatus(alertId, 'In Progress'));
+
+        const resolvedBtn = document.createElement('button');
+        resolvedBtn.className = 'resolved';
+        resolvedBtn.textContent = 'Resolved';
+        resolvedBtn.addEventListener('click', () => updateStatus(alertId, 'Resolved'));
+
+        const historyBtn = document.createElement('button');
+        historyBtn.className = 'history';
+        historyBtn.textContent = 'To History';
+        historyBtn.addEventListener('click', () => moveAlertToHistory(alertId));
+
+        actionCell.appendChild(inProgressBtn);
+        actionCell.appendChild(resolvedBtn);
+        actionCell.appendChild(historyBtn);
+        alertsTable.appendChild(row);
+      });
+    }
 
     // Update alert status
     async function updateStatus(alertId, status) {
